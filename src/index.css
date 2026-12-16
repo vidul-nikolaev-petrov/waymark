@@ -119,4 +119,17 @@
   }
 }
 
+.waymark-gps-marker,
+.waymark-pin-marker {
+  background: transparent;
+  border: 0;
+}
+
+.leaflet-control-attribution {
+  font-size: 10px !important;
+  background: rgba(255, 255, 255, 0.8) !important;
+  color: #475569 !important;
+  padding: 1px 6px !important;
+  border-top-left-radius: 6px;
+}
 

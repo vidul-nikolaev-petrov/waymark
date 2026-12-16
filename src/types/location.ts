@@ -31,6 +31,7 @@ export interface ActiveRouteSummary {
   durationMillis: number;
   travelMode: TravelModeOption;
   steps: RouteStepSummary[];
+  paths?: LatLng[][];
 }
 
 // Synchronized directly with firebase-blueprint.json constraints
@@ -139,9 +140,101 @@ export function formatDistance(meters: number, unit: 'metric' | 'imperial' = 'me
 }
 
 export function formatDuration(millis: number): string {
+  if (millis <= 0) return '0 min';
   const totalMinutes = Math.max(1, Math.round(millis / 60000));
   if (totalMinutes < 60) return `${totalMinutes} min`;
   const hours = Math.floor(totalMinutes / 60);
   const mins = totalMinutes % 60;
   return mins > 0 ? `${hours} hr ${mins} min` : `${hours} hr`;
+}
+
+export function estimateLiveRouteProgress(
+  summary: ActiveRouteSummary,
+  currentPosition: LatLng | null
+): { distanceMeters: number; durationMillis: number } {
+  if (!currentPosition || !summary.paths || summary.paths.length === 0) {
+    return {
+      distanceMeters: summary.distanceMeters,
+      durationMillis: summary.durationMillis,
+    };
+  }
+
+  const cosLat = Math.cos((currentPosition.lat * Math.PI) / 180);
+  const metersPerDegLat = 111320;
+  const metersPerDegLng = 111320 * cosLat;
+
+  const toLocal = (pt: LatLng) => ({
+    x: (pt.lng - currentPosition.lng) * metersPerDegLng,
+    y: (pt.lat - currentPosition.lat) * metersPerDegLat,
+  });
+
+  const segments: Array<{
+    ax: number;
+    ay: number;
+    bx: number;
+    by: number;
+    length: number;
+  }> = [];
+
+  let totalPolylineMeters = 0;
+
+  for (const polyline of summary.paths) {
+    if (polyline.length < 2) continue;
+    for (let i = 0; i < polyline.length - 1; i++) {
+      const a = toLocal(polyline[i]);
+      const b = toLocal(polyline[i + 1]);
+      const dx = b.x - a.x;
+      const dy = b.y - a.y;
+      const length = Math.hypot(dx, dy);
+      if (length <= 0) continue;
+      segments.push({ ax: a.x, ay: a.y, bx: b.x, by: b.y, length });
+      totalPolylineMeters += length;
+    }
+  }
+
+  if (segments.length === 0 || totalPolylineMeters <= 0) {
+    return {
+      distanceMeters: summary.distanceMeters,
+      durationMillis: summary.durationMillis,
+    };
+  }
+
+  const suffixMeters = new Array<number>(segments.length).fill(0);
+  for (let i = segments.length - 2; i >= 0; i--) {
+    suffixMeters[i] = suffixMeters[i + 1] + segments[i + 1].length;
+  }
+
+  let bestDistToRoute = Infinity;
+  let bestRemainingPolylineMeters = totalPolylineMeters;
+
+  for (let i = 0; i < segments.length; i++) {
+    const seg = segments[i];
+    const dx = seg.bx - seg.ax;
+    const dy = seg.by - seg.ay;
+    const lenSq = dx * dx + dy * dy;
+    const t = Math.max(0, Math.min(1, -(seg.ax * dx + seg.ay * dy) / lenSq));
+    const cx = seg.ax + t * dx;
+    const cy = seg.ay + t * dy;
+    const dist = Math.hypot(cx, cy);
+
+    if (dist < bestDistToRoute) {
+      bestDistToRoute = dist;
+      bestRemainingPolylineMeters = (1 - t) * seg.length + suffixMeters[i];
+    }
+  }
+
+  const scale = summary.distanceMeters > 0 ? summary.distanceMeters / totalPolylineMeters : 1;
+  const scaledRemaining = bestRemainingPolylineMeters * scale;
+  const offRouteExtra = bestDistToRoute > 15 ? bestDistToRoute - 15 : 0;
+  const liveDistanceMeters = Math.max(0, Math.round(scaledRemaining + offRouteExtra));
+
+  const liveDurationMillis =
+    summary.distanceMeters > 0
+      ? Math.max(0, Math.round(summary.durationMillis * (liveDistanceMeters / summary.distanceMeters)))
+      : summary.durationMillis;
+
+  return {
+    distanceMeters: liveDistanceMeters,
+    durationMillis: liveDurationMillis,
+  };
 }

@@ -1,6 +1,5 @@
-/// <reference types="google.maps" />
 import { useEffect, useRef } from 'react';
-import { useMap, useMapsLibrary } from '@vis.gl/react-google-maps';
+import L from 'leaflet';
 import {
   buildRouteCacheKey,
   clearRouteRateLimit,
@@ -8,12 +7,22 @@ import {
   isRouteRateLimited,
   markRouteRateLimited,
   setCachedRoute,
+  type RouteBounds,
 } from '../services/routeCache';
-import type { ActiveRouteSummary, LatLng, RouteStepSummary, TravelModeOption } from '../types/location';
+import type {
+  ActiveRouteSummary,
+  LatLng,
+  TravelModeOption,
+} from '../types/location';
 
-type ComputeRoutesPromise = ReturnType<typeof google.maps.routes.Route.computeRoutes>;
+interface RouteApiResponse {
+  paths: LatLng[][];
+  viewport: RouteBounds | null;
+  summary: ActiveRouteSummary;
+}
 
 interface RouteLayerProps {
+  map: L.Map | null;
   origin: LatLng | null;
   destination: LatLng | null;
   travelMode: TravelModeOption;
@@ -24,12 +33,8 @@ interface RouteLayerProps {
   onRouteError: (error: string | null) => void;
 }
 
-function stripHtml(html: string | undefined): string {
-  if (!html) return '';
-  return html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
-}
-
 export function RouteLayer({
+  map,
   origin,
   destination,
   travelMode,
@@ -39,14 +44,11 @@ export function RouteLayer({
   onRouteResult,
   onRouteError,
 }: RouteLayerProps) {
-  const map = useMap();
-  const routesLib = useMapsLibrary('routes');
-
-  const polylinesRef = useRef<google.maps.Polyline[]>([]);
+  const polylinesRef = useRef<L.Polyline[]>([]);
   const lastFetchedKeyRef = useRef<string | null>(null);
   const lastRetryTokenRef = useRef(retryToken);
   const lockedOriginRef = useRef<{ destKey: string; origin: LatLng } | null>(null);
-  const inFlightRef = useRef<{ key: string; promise: ComputeRoutesPromise } | null>(null);
+  const inFlightRef = useRef<{ key: string; promise: Promise<RouteApiResponse> } | null>(null);
 
   const isLiveTrackingRef = useRef(isLiveTracking);
   const onLoadingRef = useRef(onRouteLoading);
@@ -66,14 +68,18 @@ export function RouteLayer({
   const destLng = destination?.lng ?? null;
 
   useEffect(() => {
+    const clearPolylines = () => {
+      polylinesRef.current.forEach((p) => p.remove());
+      polylinesRef.current = [];
+    };
+
     if (
       originLat === null ||
       originLng === null ||
       destLat === null ||
       destLng === null
     ) {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
+      clearPolylines();
       lastFetchedKeyRef.current = null;
       lockedOriginRef.current = null;
       inFlightRef.current = null;
@@ -83,8 +89,8 @@ export function RouteLayer({
       return;
     }
 
-    if (!routesLib || !map) {
-      polylinesRef.current.forEach((p) => p.setMap(null));
+    if (!map) {
+      clearPolylines();
       return;
     }
 
@@ -107,33 +113,53 @@ export function RouteLayer({
 
     if (!isManualRetry && lastFetchedKeyRef.current === cacheKey) {
       polylinesRef.current.forEach((p) => {
-        if (p.getMap() !== map) p.setMap(map);
+        if (!map.hasLayer(p)) {
+          p.addTo(map);
+        }
       });
       return;
     }
 
+    const drawPathsAndFit = (paths: LatLng[][], viewport: RouteBounds | null) => {
+      clearPolylines();
+      const created = paths
+        .filter((path) => path.length > 0)
+        .map((path) =>
+          L.polyline(
+            path.map((pt) => [pt.lat, pt.lng] as L.LatLngExpression),
+            {
+              color: '#0F766E',
+              opacity: 0.92,
+              weight: 6,
+              lineCap: 'round',
+              lineJoin: 'round',
+            }
+          ).addTo(map)
+        );
+      polylinesRef.current = created;
+
+      if (viewport) {
+        map.fitBounds(
+          [
+            [viewport.south, viewport.west],
+            [viewport.north, viewport.east],
+          ],
+          { padding: [56, 56], maxZoom: 17 }
+        );
+      }
+    };
+
     if (!isManualRetry) {
       const cached = getCachedRoute(originPt, destPt, travelMode);
       if (cached) {
-        polylinesRef.current.forEach((p) => p.setMap(null));
-        const restoredPolylines = cached.paths.map(
-          (path) =>
-            new google.maps.Polyline({
-              path,
-              strokeColor: '#0F766E',
-              strokeOpacity: 0.92,
-              strokeWeight: 6,
-              map,
-            })
-        );
-        polylinesRef.current = restoredPolylines;
-        if (cached.viewport) {
-          map.fitBounds(cached.viewport, 72);
-        }
+        drawPathsAndFit(cached.paths, cached.viewport);
         lastFetchedKeyRef.current = cacheKey;
         onErrorRef.current(null);
         onLoadingRef.current(false);
-        onResultRef.current(cached.summary);
+        onResultRef.current({
+          ...cached.summary,
+          paths: cached.paths,
+        });
         return;
       }
     } else {
@@ -141,36 +167,43 @@ export function RouteLayer({
     }
 
     if (isRouteRateLimited()) {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
+      clearPolylines();
       lastFetchedKeyRef.current = cacheKey;
       onLoadingRef.current(false);
       onResultRef.current(null);
       onErrorRef.current(
-        'Route requests are temporarily rate-limited. Compass bearing and straight-line distance remain active.'
+        'Route service is temporarily busy. Compass bearing and straight-line distance remain active.'
       );
       return;
     }
 
     let cancelled = false;
     const reusesInFlight = inFlightRef.current?.key === requestKey;
-    let activePromise: ComputeRoutesPromise;
+    let activePromise: Promise<RouteApiResponse>;
 
     if (reusesInFlight && inFlightRef.current) {
       activePromise = inFlightRef.current.promise;
     } else {
-      polylinesRef.current.forEach((p) => p.setMap(null));
-      polylinesRef.current = [];
+      clearPolylines();
       lastFetchedKeyRef.current = null;
 
-      const request: google.maps.routes.ComputeRoutesRequest = {
-        origin: { lat: originLat, lng: originLng },
-        destination: { lat: destLat, lng: destLng },
-        travelMode,
-        fields: ['path', 'distanceMeters', 'durationMillis', 'viewport', 'legs'],
-      };
+      const params = new URLSearchParams({
+        originLat: String(originPt.lat),
+        originLng: String(originPt.lng),
+        destLat: String(destPt.lat),
+        destLng: String(destPt.lng),
+        mode: travelMode,
+      });
 
-      activePromise = routesLib.Route.computeRoutes(request);
+      activePromise = fetch(`/api/route?${params.toString()}`).then(async (res) => {
+        if (res.status === 429) {
+          throw new Error('RATE_LIMITED');
+        }
+        if (!res.ok) {
+          throw new Error('ROUTE_UNAVAILABLE');
+        }
+        return (await res.json()) as RouteApiResponse;
+      });
       inFlightRef.current = { key: requestKey, promise: activePromise };
     }
 
@@ -178,7 +211,7 @@ export function RouteLayer({
     onLoadingRef.current(true);
 
     activePromise
-      .then(({ routes }) => {
+      .then((data) => {
         if (cancelled) return;
         if (inFlightRef.current?.key === requestKey) {
           inFlightRef.current = null;
@@ -186,101 +219,42 @@ export function RouteLayer({
         lastFetchedKeyRef.current = cacheKey;
         onLoadingRef.current(false);
 
-        if (!routes || routes.length === 0) {
+        if (!data.paths || data.paths.length === 0 || data.paths[0].length === 0) {
           onResultRef.current(null);
-          onErrorRef.current('No road or pedestrian route found between these coordinates. Use compass bearing below.');
+          onErrorRef.current(
+            'No road or pedestrian route found between these coordinates. Use compass bearing below.'
+          );
           return;
         }
 
-        const primaryRoute = routes[0];
-        const newPolylines = primaryRoute.createPolylines();
-        newPolylines.forEach((polyline: google.maps.Polyline) => {
-          polyline.setOptions({
-            strokeColor: '#0F766E',
-            strokeOpacity: 0.92,
-            strokeWeight: 6,
-          });
-          polyline.setMap(map);
-        });
-        polylinesRef.current = newPolylines;
-
-        const viewportLiteral = primaryRoute.viewport ? primaryRoute.viewport.toJSON() : null;
-        if (primaryRoute.viewport) {
-          map.fitBounds(primaryRoute.viewport, 72);
-        }
-
-        const rawLegs = primaryRoute.legs as Array<{
-          steps?: Array<{
-            instructions?: string;
-            navigationInstruction?: { instructions?: string };
-            localizedValues?: {
-              distance?: { text?: string };
-              staticDuration?: { text?: string };
-            };
-            distanceMeters?: number;
-          }>;
-        }> | undefined;
-
-        const steps: RouteStepSummary[] = [];
-        const rawSteps = rawLegs?.[0]?.steps ?? [];
-        for (const st of rawSteps) {
-          const text = stripHtml(st.navigationInstruction?.instructions || st.instructions);
-          if (!text) continue;
-          const distText =
-            st.localizedValues?.distance?.text ||
-            (typeof st.distanceMeters === 'number' ? `${Math.round(st.distanceMeters)} m` : '');
-          const durText = st.localizedValues?.staticDuration?.text || '';
-          steps.push({
-            instruction: text,
-            distanceText: distText,
-            durationText: durText,
-          });
-        }
-
-        const summary: ActiveRouteSummary = {
-          distanceMeters: primaryRoute.distanceMeters ?? 0,
-          durationMillis: primaryRoute.durationMillis ?? 0,
-          travelMode,
-          steps,
-        };
-
-        const paths: LatLng[][] = newPolylines.map((polyline: google.maps.Polyline) =>
-          polyline
-            .getPath()
-            .getArray()
-            .map((pt) => ({ lat: pt.lat(), lng: pt.lng() }))
-        );
+        drawPathsAndFit(data.paths, data.viewport);
 
         setCachedRoute({
           origin: originPt,
           destination: destPt,
           travelMode,
-          paths,
-          viewport: viewportLiteral,
-          summary,
+          paths: data.paths,
+          viewport: data.viewport,
+          summary: data.summary,
         });
 
-        onResultRef.current(summary);
+        onResultRef.current({
+          ...data.summary,
+          paths: data.paths,
+        });
       })
       .catch((err: unknown) => {
         if (cancelled) return;
         if (inFlightRef.current?.key === requestKey) {
           inFlightRef.current = null;
         }
-        // Keep lastFetchedKeyRef latched so failed inputs never auto-retry
         lastFetchedKeyRef.current = cacheKey;
         onLoadingRef.current(false);
         onResultRef.current(null);
 
         const msg = err instanceof Error ? err.message : String(err);
-        if (
-          msg.includes('RESOURCE_EXHAUSTED') ||
-          msg.includes('OVER_QUERY_LIMIT') ||
-          msg.includes('429') ||
-          msg.toLowerCase().includes('quota')
-        ) {
+        if (msg.includes('RATE_LIMITED')) {
           markRouteRateLimited();
-          window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
         }
         onErrorRef.current(
           'Could not calculate a turn-by-turn route here. Compass bearing and straight-line distance remain active.'
@@ -290,11 +264,11 @@ export function RouteLayer({
     return () => {
       cancelled = true;
     };
-  }, [routesLib, map, originLat, originLng, destLat, destLng, travelMode, retryToken]);
+  }, [map, originLat, originLng, destLat, destLng, travelMode, retryToken]);
 
   useEffect(() => {
     return () => {
-      polylinesRef.current.forEach((p) => p.setMap(null));
+      polylinesRef.current.forEach((p) => p.remove());
       polylinesRef.current = [];
     };
   }, []);

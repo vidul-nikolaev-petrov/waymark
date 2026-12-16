@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { APIProvider } from '@vis.gl/react-google-maps';
 import {
   BookMarked,
   Compass,
@@ -25,6 +24,7 @@ import { PWAInstallButton } from './components/PWAInstallButton';
 import { SaveLocationModal } from './components/SaveLocationModal';
 import { useGeolocation } from './hooks/useGeolocation';
 import { useLocations } from './hooks/useLocations';
+import { useWakeLock } from './hooks/useWakeLock';
 import { reverseGeocode } from './services/geocode';
 import {
   formatCoordinates,
@@ -36,8 +36,6 @@ import {
   type TravelModeOption,
 } from './types/location';
 
-const MAPS_API_KEY = import.meta.env.VITE_GOOGLE_MAPS_API_KEY || '';
-
 type WorkspaceTab = 'history' | 'pinned' | 'tags';
 type MobilePane = 'map' | 'logbook';
 type PendingDelete =
@@ -45,14 +43,7 @@ type PendingDelete =
   | { kind: 'tag'; tag: string; count: number };
 
 function AppContent() {
-  const [quotaExceeded, setQuotaExceeded] = useState(false);
   const [logoError, setLogoError] = useState(false);
-
-  useEffect(() => {
-    const onQuotaExceeded = () => setQuotaExceeded(true);
-    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
-    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
-  }, []);
 
   const {
     user,
@@ -129,6 +120,8 @@ function AppContent() {
     () => locations.find((l) => l.id === navigationTargetId) ?? null,
     [locations, navigationTargetId]
   );
+
+  useWakeLock(Boolean(navigationTarget));
 
   const hasAutoCenteredOnStartRef = useRef(false);
 
@@ -348,24 +341,6 @@ function AppContent() {
 
   return (
     <div className="h-dvh w-full flex flex-col bg-slate-50 text-slate-900 overflow-hidden">
-      {/* Case A Demo Key Quota Banner */}
-      {quotaExceeded && (
-        <div className="bg-amber-50 border-b border-amber-200 text-amber-900 px-4 py-2.5 text-xs md:text-sm text-center sticky top-0 z-50 shadow-sm">
-          <span>
-            Google Maps Platform quota reached. If you are the app owner, visit{' '}
-            <a
-              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
-              target="_blank"
-              rel="noopener noreferrer"
-              className="underline font-semibold text-amber-950 hover:text-amber-800"
-            >
-              maps developer site
-            </a>{' '}
-            for instructions to update your account.
-          </span>
-        </div>
-      )}
-
       {/* Three-Zone Top Bar */}
       <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 lg:px-6 flex items-center justify-between gap-8 z-30">
         {/* Zone 1: Single-line brand wordmark */}
@@ -897,15 +872,15 @@ function AppContent() {
           </footer>
         </aside>
 
-        {/* Right Interactive Google Map Viewport */}
+        {/* Right Interactive OpenStreetMap Viewport */}
         <section
           aria-label="Interactive map"
           className={`${
             mobilePane === 'map' ? 'flex' : 'hidden'
-          } lg:flex flex-1 min-h-0 relative`}
+          } lg:flex flex-1 min-h-0 relative isolate z-10`}
         >
           {navigationTarget && (
-            <div className="lg:hidden absolute top-3 left-3 right-16 sm:right-40 z-20 pointer-events-auto popup-float-in">
+            <div className="lg:hidden absolute top-3 left-3 right-16 sm:right-40 z-[1000] pointer-events-auto popup-float-in">
               <NavigationPanel
                 target={navigationTarget}
                 currentPosition={currentPosition}
@@ -926,46 +901,25 @@ function AppContent() {
             </div>
           )}
 
-          {MAPS_API_KEY ? (
-            <APIProvider
-              apiKey={MAPS_API_KEY}
-              libraries={['marker', 'routes']}
-              language="en"
-              region="US"
-            >
-              <MapViewport
-                currentPosition={currentPosition}
-                locations={filteredLocations}
-                selectedLocationId={selectedLocationId}
-                navigationTarget={navigationTarget}
-                travelMode={travelMode}
-                isWatching={isWatching}
-                routeRetryToken={routeRetryToken}
-                dropPinMode={dropPinMode}
-                focusTarget={focusTarget}
-                onToggleDropPinMode={() => setDropPinMode((v) => !v)}
-                onMapClickCoordinate={handleMapClickCoordinate}
-                onStartNavigate={handleStartNavigate}
-                onCancelNavigation={handleStopNavigation}
-                onRecenterGps={() => void handleLocateClick()}
-                onRouteLoading={setIsLoadingRoute}
-                onRouteResult={setRouteSummary}
-                onRouteError={setRouteError}
-              />
-            </APIProvider>
-          ) : (
-            <div className="h-full w-full flex items-center justify-center bg-slate-100 p-6">
-              <div className="max-w-md bg-white border border-slate-200 rounded-2xl p-6 text-center">
-                <MapIcon className="w-6 h-6 text-slate-400 mx-auto" />
-                <h2 className="mt-2 font-display text-base font-semibold text-slate-900">
-                  Google Maps key missing
-                </h2>
-                <p className="mt-1.5 text-sm text-slate-600">
-                  Configure <code className="font-mono text-xs">VITE_GOOGLE_MAPS_API_KEY</code> in your environment to display the interactive map and compute routes.
-                </p>
-              </div>
-            </div>
-          )}
+          <MapViewport
+            currentPosition={currentPosition}
+            locations={filteredLocations}
+            selectedLocationId={selectedLocationId}
+            navigationTarget={navigationTarget}
+            travelMode={travelMode}
+            isWatching={isWatching}
+            routeRetryToken={routeRetryToken}
+            dropPinMode={dropPinMode}
+            focusTarget={focusTarget}
+            onToggleDropPinMode={() => setDropPinMode((v) => !v)}
+            onMapClickCoordinate={handleMapClickCoordinate}
+            onStartNavigate={handleStartNavigate}
+            onCancelNavigation={handleStopNavigation}
+            onRecenterGps={() => void handleLocateClick()}
+            onRouteLoading={setIsLoadingRoute}
+            onRouteResult={setRouteSummary}
+            onRouteError={setRouteError}
+          />
         </section>
 
         {/* Mobile Bottom Tab Switcher (compact <= 15% height) */}

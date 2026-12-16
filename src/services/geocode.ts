@@ -25,8 +25,7 @@ export async function reverseGeocode(lat: number, lng: number): Promise<ReverseG
         `/api/geocode/reverse?lat=${encodeURIComponent(lat)}&lng=${encodeURIComponent(lng)}`
       );
 
-      if (res.status === 429) {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+      if (!res.ok) {
         return { formattedAddress: '', shortLabel: '', placeId: null };
       }
 
@@ -34,17 +33,7 @@ export async function reverseGeocode(lat: number, lng: number): Promise<ReverseG
         formattedAddress?: string;
         shortLabel?: string;
         placeId?: string | null;
-        error?: string;
       };
-
-      if (data?.error === 'RESOURCE_EXHAUSTED') {
-        window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
-        return { formattedAddress: '', shortLabel: '', placeId: null };
-      }
-
-      if (!res.ok) {
-        return { formattedAddress: '', shortLabel: '', placeId: null };
-      }
 
       const result: ReverseGeocodeResult = {
         formattedAddress: data.formattedAddress ?? '',

@@ -1,4 +1,3 @@
-/// <reference types="google.maps" />
 import {
   calculateHaversineMeters,
   type ActiveRouteSummary,
@@ -11,7 +10,14 @@ const ROUTE_CACHE_TTL_MS = 15 * 60 * 1000;
 const ROUTE_CACHE_MAX_ENTRIES = 25;
 const ORIGIN_REUSE_METERS = 30;
 const DEST_MATCH_METERS = 2;
-const RATE_LIMIT_COOLDOWN_MS = 60 * 1000;
+const RATE_LIMIT_COOLDOWN_MS = 30 * 1000;
+
+export interface RouteBounds {
+  south: number;
+  west: number;
+  north: number;
+  east: number;
+}
 
 export interface CachedRouteEntry {
   key: string;
@@ -19,7 +25,7 @@ export interface CachedRouteEntry {
   destination: LatLng;
   travelMode: TravelModeOption;
   paths: LatLng[][];
-  viewport: google.maps.LatLngBoundsLiteral | null;
+  viewport: RouteBounds | null;
   summary: ActiveRouteSummary;
   cachedAt: number;
 }

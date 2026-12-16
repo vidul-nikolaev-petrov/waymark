@@ -162,6 +162,14 @@ app.get('/api/locate/approx', async (req, res) => {
   });
 });
 
+interface CachedGeocodeEntry {
+  formattedAddress: string;
+  shortLabel: string;
+  placeId: string | null;
+}
+
+const reverseGeocodeCache = new Map<string, CachedGeocodeEntry>();
+
 app.get('/api/geocode/reverse', async (req, res) => {
   const latRaw = Number(req.query.lat);
   const lngRaw = Number(req.query.lng);
@@ -178,81 +186,91 @@ app.get('/api/geocode/reverse', async (req, res) => {
     return;
   }
 
-  const apiKey = process.env.VITE_GOOGLE_MAPS_API_KEY || process.env.GOOGLE_MAPS_API_KEY;
-  if (!apiKey) {
-    res.status(503).json({ error: 'MISSING_API_KEY', message: 'Google Maps API key is not configured.' });
+  const cacheKey = `${latRaw.toFixed(4)},${lngRaw.toFixed(4)}`;
+  const cached = reverseGeocodeCache.get(cacheKey);
+  if (cached) {
+    res.json(cached);
     return;
   }
 
   try {
-    const url = new URL('https://geocode.googleapis.com/v4/geocode/location');
-    url.searchParams.append('location.latitude', String(latRaw));
-    url.searchParams.append('location.longitude', String(lngRaw));
-    url.searchParams.append('languageCode', 'en');
+    const url = new URL('https://nominatim.openstreetmap.org/reverse');
+    url.searchParams.set('format', 'jsonv2');
+    url.searchParams.set('lat', String(latRaw));
+    url.searchParams.set('lon', String(lngRaw));
+    url.searchParams.set('zoom', '18');
+    url.searchParams.set('addressdetails', '1');
 
     const response = await fetch(url.toString(), {
       method: 'GET',
       headers: {
-        'Content-Type': 'application/json',
-        'X-Goog-Api-Key': apiKey,
-        'X-Goog-FieldMask': 'results.placeId,results.formattedAddress,results.addressComponents,results.types',
-        'X-Goog-Maps-Solution-ID': 'gmp_mcp_codeassist_v1_aistudio',
+        'User-Agent': 'Waymark/1.0 (https://github.com/waymark-app)',
+        'Accept-Language': 'en',
+        Accept: 'application/json',
       },
+      signal: AbortSignal.timeout(5000),
     });
 
-    const payload = (await response.json()) as {
-      results?: Array<{
-        placeId?: string;
-        formattedAddress?: string;
-        addressComponents?: Array<{
-          longText?: string;
-          shortText?: string;
-          types?: string[];
-        }>;
-      }>;
-      error?: {
-        code?: number;
-        status?: string;
-        message?: string;
-      };
-    };
-
-    if (response.status === 429 || payload?.error?.status === 'RESOURCE_EXHAUSTED') {
+    if (response.status === 429) {
       res.status(429).json({
-        error: 'RESOURCE_EXHAUSTED',
-        message: payload?.error?.message || 'Google Maps Platform quota exceeded.',
+        error: 'RATE_LIMITED',
+        message: 'Address lookup is temporarily busy. Please try again in a moment.',
       });
       return;
     }
 
     if (!response.ok) {
       res.status(response.status).json({
-        error: payload?.error?.status || 'GEOCODE_ERROR',
-        message: payload?.error?.message || 'Reverse geocoding request failed.',
+        error: 'GEOCODE_ERROR',
+        message: 'Reverse geocoding request failed.',
       });
       return;
     }
 
-    const first = payload.results?.[0];
-    const formattedAddress = first?.formattedAddress || '';
-    let shortLabel = '';
+    const payload = (await response.json()) as {
+      place_id?: number | string;
+      name?: string;
+      display_name?: string;
+      address?: {
+        house_number?: string;
+        road?: string;
+        pedestrian?: string;
+        footway?: string;
+        path?: string;
+        neighbourhood?: string;
+        suburb?: string;
+        city?: string;
+        town?: string;
+        village?: string;
+        municipality?: string;
+        amenity?: string;
+        tourism?: string;
+        leisure?: string;
+      };
+    };
 
-    if (first?.addressComponents && first.addressComponents.length > 0) {
-      const route = first.addressComponents.find((c) => c.types?.includes('route'))?.shortText;
-      const streetNumber = first.addressComponents.find((c) => c.types?.includes('street_number'))?.shortText;
-      const neighborhood = first.addressComponents.find(
-        (c) => c.types?.includes('neighborhood') || c.types?.includes('sublocality')
-      )?.longText;
-      const locality = first.addressComponents.find((c) => c.types?.includes('locality'))?.longText;
+    const formattedAddress = payload.display_name || '';
+    const addr = payload.address;
+    let shortLabel = payload.name?.trim() || '';
 
-      if (route && streetNumber) {
-        shortLabel = `${streetNumber} ${route}`;
-      } else if (route) {
-        shortLabel = route;
-      } else if (neighborhood) {
-        shortLabel = neighborhood;
-      } else if (locality) {
-        shortLabel = locality;
+    if (!shortLabel && addr) {
+      const street = addr.road || addr.pedestrian || addr.footway || addr.path;
+      if (street && addr.house_number) {
+        shortLabel = `${addr.house_number} ${street}`;
+      } else if (street) {
+        shortLabel = street;
+      } else {
+        shortLabel =
+          addr.amenity ||
+          addr.tourism ||
+          addr.leisure ||
+          addr.neighbourhood ||
+          addr.suburb ||
+          addr.city ||
+          addr.town ||
+          addr.village ||
+          addr.municipality ||
+          '';
       }
     }
 
@@ -260,15 +278,222 @@ app.get('/api/geocode/reverse', async (req, res) => {
       shortLabel = formattedAddress.split(',')[0]?.trim() || '';
     }
 
-    res.json({
+    const result: CachedGeocodeEntry = {
       formattedAddress,
       shortLabel,
-      placeId: first?.placeId || null,
-    });
+      placeId: payload.place_id !== undefined ? String(payload.place_id) : null,
+    };
+
+    if (reverseGeocodeCache.size >= 200) {
+      const oldestKey = reverseGeocodeCache.keys().next().value;
+      if (oldestKey) reverseGeocodeCache.delete(oldestKey);
+    }
+    reverseGeocodeCache.set(cacheKey, result);
+
+    res.json(result);
   } catch (err) {
     console.error('Reverse geocode proxy error:', err);
     res.status(500).json({ error: 'INTERNAL_ERROR', message: 'Failed to reach reverse geocoding service.' });
   }
+});
+
+interface OsrmStep {
+  distance?: number;
+  duration?: number;
+  name?: string;
+  maneuver?: {
+    type?: string;
+    modifier?: string;
+    exit?: number;
+  };
+}
+
+interface OsrmResponse {
+  code?: string;
+  routes?: Array<{
+    distance?: number;
+    duration?: number;
+    geometry?: {
+      type?: string;
+      coordinates?: Array<[number, number]>;
+    };
+    legs?: Array<{
+      steps?: OsrmStep[];
+    }>;
+  }>;
+}
+
+function formatOsrmStepDistance(meters: number | undefined): string {
+  if (typeof meters !== 'number' || !Number.isFinite(meters) || meters <= 0) return '';
+  if (meters < 1000) return `${Math.round(meters)} m`;
+  return `${(meters / 1000).toFixed(1)} km`;
+}
+
+function formatOsrmStepDuration(seconds: number | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds <= 0) return '';
+  const mins = Math.round(seconds / 60);
+  if (mins < 1) return `${Math.max(1, Math.round(seconds))} sec`;
+  return `${mins} min`;
+}
+
+function formatOsrmInstruction(step: OsrmStep): string {
+  const type = step.maneuver?.type || '';
+  const modifier = (step.maneuver?.modifier || '').replace(/_/g, ' ');
+  const name = step.name?.trim() || '';
+  const onto = name ? ` onto ${name}` : '';
+
+  switch (type) {
+    case 'depart':
+      return `Head${modifier ? ` ${modifier}` : ''}${name ? ` on ${name}` : ''}`.trim();
+    case 'arrive':
+      return 'Arrive at your saved spot';
+    case 'turn':
+    case 'end of road':
+    case 'fork':
+      return `${modifier ? `Turn ${modifier}` : 'Turn'}${onto}`.trim();
+    case 'new name':
+    case 'continue':
+      return `Continue${modifier && modifier !== 'straight' ? ` ${modifier}` : ''}${onto}`.trim();
+    case 'merge':
+      return `Merge${modifier ? ` ${modifier}` : ''}${onto}`.trim();
+    case 'on ramp':
+    case 'off ramp':
+      return `Take the ramp${modifier ? ` ${modifier}` : ''}${onto}`.trim();
+    case 'roundabout':
+    case 'rotary': {
+      const exitNum = step.maneuver?.exit;
+      return `At roundabout, take${exitNum ? ` exit ${exitNum}` : ' the exit'}${onto}`.trim();
+    }
+    default:
+      if (name) return `Continue on ${name}`;
+      return modifier ? `Keep ${modifier}` : 'Continue straight';
+  }
+}
+
+app.get('/api/route', async (req, res) => {
+  const originLat = Number(req.query.originLat);
+  const originLng = Number(req.query.originLng);
+  const destLat = Number(req.query.destLat);
+  const destLng = Number(req.query.destLng);
+  const modeRaw = String(req.query.mode || 'WALKING').toUpperCase();
+  const travelMode =
+    modeRaw === 'DRIVING' || modeRaw === 'BICYCLING' || modeRaw === 'TRANSIT'
+      ? modeRaw
+      : 'WALKING';
+
+  const coords = [originLat, originLng, destLat, destLng];
+  if (
+    coords.some((n) => !Number.isFinite(n)) ||
+    originLat < -90 ||
+    originLat > 90 ||
+    destLat < -90 ||
+    destLat > 90 ||
+    originLng < -180 ||
+    originLng > 180 ||
+    destLng < -180 ||
+    destLng > 180
+  ) {
+    res.status(400).json({ error: 'INVALID_COORDINATES', message: 'Valid origin and destination coordinates are required.' });
+    return;
+  }
+
+  const profileMap: Record<string, { baseUrl: string; profile: string }> = {
+    WALKING: { baseUrl: 'https://routing.openstreetmap.de/routed-foot/route/v1', profile: 'foot' },
+    BICYCLING: { baseUrl: 'https://routing.openstreetmap.de/routed-bike/route/v1', profile: 'bike' },
+    DRIVING: { baseUrl: 'https://routing.openstreetmap.de/routed-car/route/v1', profile: 'driving' },
+    TRANSIT: { baseUrl: 'https://routing.openstreetmap.de/routed-car/route/v1', profile: 'driving' },
+  };
+
+  const selected = profileMap[travelMode];
+  const coordSegment = `${originLng},${originLat};${destLng},${destLat}`;
+  const query = 'overview=full&geometries=geojson&steps=true';
+
+  const candidates: Array<{ url: string; fallbackFromDriving: boolean }> = [
+    { url: `${selected.baseUrl}/${selected.profile}/${coordSegment}?${query}`, fallbackFromDriving: false },
+    {
+      url: `https://router.project-osrm.org/route/v1/driving/${coordSegment}?${query}`,
+      fallbackFromDriving: travelMode === 'WALKING' || travelMode === 'BICYCLING',
+    },
+  ];
+
+  for (const candidate of candidates) {
+    try {
+      const upstream = await fetch(candidate.url, {
+        headers: {
+          'User-Agent': 'Waymark/1.0 (https://github.com/waymark-app)',
+          Accept: 'application/json',
+        },
+        signal: AbortSignal.timeout(7000),
+      });
+
+      if (upstream.status === 429) {
+        res.status(429).json({ error: 'RATE_LIMITED', message: 'Routing service is temporarily busy.' });
+        return;
+      }
+
+      if (!upstream.ok) {
+        continue;
+      }
+
+      const data = (await upstream.json()) as OsrmResponse;
+      const route = data.routes?.[0];
+      const rawCoords = route?.geometry?.coordinates;
+
+      if (data.code !== 'Ok' || !route || !Array.isArray(rawCoords) || rawCoords.length === 0) {
+        continue;
+      }
+
+      const path = rawCoords.map(([lng, lat]) => ({ lat, lng }));
+      let south = Infinity;
+      let north = -Infinity;
+      let west = Infinity;
+      let east = -Infinity;
+      for (const pt of path) {
+        if (pt.lat < south) south = pt.lat;
+        if (pt.lat > north) north = pt.lat;
+        if (pt.lng < west) west = pt.lng;
+        if (pt.lng > east) east = pt.lng;
+      }
+
+      const distanceMeters = Math.round(route.distance ?? 0);
+      let durationSeconds = route.duration ?? 0;
+      if (candidate.fallbackFromDriving && distanceMeters > 0) {
+        const speedMps = travelMode === 'WALKING' ? 1.35 : 4.2;
+        durationSeconds = distanceMeters / speedMps;
+      }
+
+      const rawSteps = route.legs?.[0]?.steps ?? [];
+      const steps = rawSteps
+        .map((st) => ({
+          instruction: formatOsrmInstruction(st),
+          distanceText: formatOsrmStepDistance(st.distance),
+          durationText: formatOsrmStepDuration(st.duration),
+        }))
+        .filter((s) => s.instruction.length > 0);
+
+      res.json({
+        paths: [path],
+        viewport:
+          Number.isFinite(south) && Number.isFinite(north) && Number.isFinite(west) && Number.isFinite(east)
+            ? { south, west, north, east }
+            : null,
+        summary: {
+          distanceMeters,
+          durationMillis: Math.round(durationSeconds * 1000),
+          travelMode,
+          steps,
+        },
+      });
+      return;
+    } catch {
+      // Try next candidate
+    }
+  }
+
+  res.status(502).json({
+    error: 'ROUTE_UNAVAILABLE',
+    message: 'Could not calculate a route from the routing service.',
+  });
 });
 
 async function startServer() {

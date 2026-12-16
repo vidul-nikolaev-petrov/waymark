@@ -12,6 +12,7 @@ import {
   bearingToCardinal,
   calculateBearingDegrees,
   calculateHaversineMeters,
+  estimateLiveRouteProgress,
   formatCoordinates,
   formatDistance,
   formatDuration,
@@ -78,20 +79,32 @@ export function NavigationPanel({
     : null;
   const cardinal = bearingDeg !== null ? bearingToCardinal(bearingDeg) : null;
 
-  const googleMapsUrl = `https://www.google.com/maps/dir/?api=1&destination=${target.lat},${target.lng}&travelmode=${travelMode.toLowerCase()}`;
+  const osmEngine =
+    travelMode === 'WALKING'
+      ? 'fossgis_osrm_foot'
+      : travelMode === 'BICYCLING'
+        ? 'fossgis_osrm_bike'
+        : 'fossgis_osrm_car';
+  const openStreetMapUrl = currentPosition
+    ? `https://www.openstreetmap.org/directions?engine=${osmEngine}&route=${currentPosition.lat}%2C${currentPosition.lng}%3B${target.lat}%2C${target.lng}`
+    : `https://www.openstreetmap.org/?mlat=${target.lat}&mlon=${target.lng}#map=16/${target.lat}/${target.lng}`;
+
+  const liveRoute = routeSummary
+    ? estimateLiveRouteProgress(routeSummary, currentPosition)
+    : null;
 
   const summaryDistance = isLoadingRoute
     ? '...'
-    : routeSummary
-      ? formatDistance(routeSummary.distanceMeters, unit)
+    : liveRoute
+      ? formatDistance(liveRoute.distanceMeters, unit)
       : straightLineMeters !== null
         ? formatDistance(straightLineMeters, unit)
         : '--';
 
   const summaryDuration = isLoadingRoute
     ? '...'
-    : routeSummary
-      ? formatDuration(routeSummary.durationMillis)
+    : liveRoute
+      ? formatDuration(liveRoute.durationMillis)
       : '--';
 
   return (
@@ -113,7 +126,11 @@ export function NavigationPanel({
             <p className="mt-0.5 text-[11px] font-mono tabular-nums text-teal-200 truncate">
               {summaryDistance}
               {summaryDuration !== '--' ? ` · ${summaryDuration}` : ''}
-              {bearingDeg !== null && cardinal ? ` · ${cardinal} ${bearingDeg}°` : ''}
+              {isWatching && straightLineMeters !== null
+                ? ` · Direct ${formatDistance(straightLineMeters, unit)}`
+                : bearingDeg !== null && cardinal
+                  ? ` · ${cardinal} ${bearingDeg}°`
+                  : ''}
             </p>
           )}
           {(!compact || panelExpanded) && target.address && (
@@ -192,11 +209,13 @@ export function NavigationPanel({
                 <span>{isWatching ? 'Live Direct' : 'Bearing'}</span>
               </p>
               <p className="text-sm font-mono font-semibold tabular-nums text-white truncate">
-                {bearingDeg !== null && cardinal
-                  ? isWatching && straightLineMeters !== null
-                    ? `${cardinal} ${bearingDeg}° · ${formatDistance(straightLineMeters, unit)}`
-                    : `${cardinal} ${bearingDeg}°`
-                  : '--'}
+                {isWatching
+                  ? straightLineMeters !== null
+                    ? formatDistance(straightLineMeters, unit)
+                    : '--'
+                  : bearingDeg !== null && cardinal
+                    ? `${cardinal} ${bearingDeg}°`
+                    : '--'}
               </p>
             </div>
           </div>
@@ -297,12 +316,12 @@ export function NavigationPanel({
             )}
 
             <a
-              href={googleMapsUrl}
+              href={openStreetMapUrl}
               target="_blank"
               rel="noopener noreferrer"
               className="min-h-[38px] px-3 py-1.5 rounded-lg text-xs font-medium bg-white text-teal-950 hover:bg-teal-50 inline-flex items-center gap-1.5 transition-colors whitespace-nowrap shrink-0"
             >
-              <span>Google Maps</span>
+              <span>OpenStreetMap</span>
               <ExternalLink className="w-3.5 h-3.5" />
             </a>
           </div>
