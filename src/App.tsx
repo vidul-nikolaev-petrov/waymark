@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { APIProvider } from '@vis.gl/react-google-maps';
 import {
   BookMarked,
@@ -128,6 +128,27 @@ function AppContent() {
     () => locations.find((l) => l.id === navigationTargetId) ?? null,
     [locations, navigationTargetId]
   );
+
+  const hasAutoCenteredOnStartRef = useRef(false);
+
+  useEffect(() => {
+    if (hasAutoCenteredOnStartRef.current || locationsLoading) return;
+    if (locations.length > 0) {
+      hasAutoCenteredOnStartRef.current = true;
+      return;
+    }
+    if (currentPosition && !focusTarget && !navigationTargetId && !selectedLocationId) {
+      hasAutoCenteredOnStartRef.current = true;
+      setFocusTarget({ lat: currentPosition.lat, lng: currentPosition.lng });
+    }
+  }, [
+    locationsLoading,
+    locations.length,
+    currentPosition,
+    focusTarget,
+    navigationTargetId,
+    selectedLocationId,
+  ]);
 
   const existingTagNames = useMemo(() => allTags.map((t) => t.tag), [allTags]);
 

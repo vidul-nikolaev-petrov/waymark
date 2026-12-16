@@ -232,18 +232,11 @@ export function MapViewport({
   const isLoaded = useApiIsLoaded();
   const status = useApiLoadingStatus();
   const [mapType, setMapType] = useState<'roadmap' | 'hybrid'>('roadmap');
-  const [hasInitializedCenter, setHasInitializedCenter] = useState(false);
   const lastMarkerClickAtRef = useRef(0);
 
   const initialCenter =
     currentPosition ||
     (locations[0] ? { lat: locations[0].lat, lng: locations[0].lng } : DEFAULT_FALLBACK_CENTER);
-
-  useEffect(() => {
-    if (currentPosition && !hasInitializedCenter) {
-      setHasInitializedCenter(true);
-    }
-  }, [currentPosition, hasInitializedCenter]);
 
   if (status === APILoadingStatus.FAILED || status === APILoadingStatus.AUTH_FAILURE) {
     return (
