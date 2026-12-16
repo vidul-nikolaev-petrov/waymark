@@ -1,4 +1,5 @@
 import express from 'express';
+import { isIP } from 'net';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import dotenv from 'dotenv';
@@ -15,6 +16,150 @@ app.use(express.json());
 
 app.get('/api/health', (_req, res) => {
   res.json({ ok: true });
+});
+
+function isPrivateOrReservedIp(ip: string): boolean {
+  const normalized = ip.toLowerCase();
+  if (
+    normalized === '::1' ||
+    normalized.startsWith('fc') ||
+    normalized.startsWith('fd') ||
+    normalized.startsWith('fe80:')
+  ) {
+    return true;
+  }
+  const parts = normalized.split('.').map(Number);
+  if (parts.length === 4 && parts.every((n) => Number.isInteger(n) && n >= 0 && n <= 255)) {
+    const [a, b] = parts;
+    if (
+      a === 0 ||
+      a === 10 ||
+      a === 127 ||
+      (a === 169 && b === 254) ||
+      (a === 172 && b >= 16 && b <= 31) ||
+      (a === 192 && b === 168)
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function extractPublicClientIp(req: express.Request): string | null {
+  const forwarded = req.headers['x-forwarded-for'];
+  const candidates: string[] = [];
+  if (typeof forwarded === 'string') {
+    for (const part of forwarded.split(',')) {
+      candidates.push(part.trim());
+    }
+  } else if (Array.isArray(forwarded)) {
+    for (const entry of forwarded) {
+      for (const part of entry.split(',')) {
+        candidates.push(part.trim());
+      }
+    }
+  }
+  if (req.socket?.remoteAddress) {
+    candidates.push(req.socket.remoteAddress.trim());
+  }
+
+  for (const raw of candidates) {
+    const cleaned = raw.startsWith('::ffff:') ? raw.slice(7) : raw;
+    if (isIP(cleaned) !== 0 && !isPrivateOrReservedIp(cleaned)) {
+      return cleaned;
+    }
+  }
+  return null;
+}
+
+app.get('/api/locate/approx', async (req, res) => {
+  const clientIp = extractPublicClientIp(req);
+  if (!clientIp) {
+    res.status(503).json({
+      error: 'NO_PUBLIC_IP',
+      message: 'Approximate network location is unavailable on a local address.',
+    });
+    return;
+  }
+
+  try {
+    const primaryResp = await fetch(
+      `https://ipwho.is/${encodeURIComponent(clientIp)}?fields=success,latitude,longitude,city,country`,
+      { signal: AbortSignal.timeout(3500) }
+    );
+    if (primaryResp.ok) {
+      const data = (await primaryResp.json()) as {
+        success?: boolean;
+        latitude?: number;
+        longitude?: number;
+        city?: string;
+        country?: string;
+      };
+      if (
+        data.success &&
+        typeof data.latitude === 'number' &&
+        typeof data.longitude === 'number' &&
+        Number.isFinite(data.latitude) &&
+        Number.isFinite(data.longitude) &&
+        data.latitude >= -90 &&
+        data.latitude <= 90 &&
+        data.longitude >= -180 &&
+        data.longitude <= 180
+      ) {
+        res.json({
+          lat: data.latitude,
+          lng: data.longitude,
+          accuracy: 5000,
+          label: [data.city, data.country].filter(Boolean).join(', '),
+          source: 'ip',
+        });
+        return;
+      }
+    }
+  } catch {
+    // Fall through to secondary lookup
+  }
+
+  try {
+    const secondaryResp = await fetch(
+      `https://ipapi.co/${encodeURIComponent(clientIp)}/json/`,
+      { signal: AbortSignal.timeout(3500) }
+    );
+    if (secondaryResp.ok) {
+      const data = (await secondaryResp.json()) as {
+        latitude?: number;
+        longitude?: number;
+        city?: string;
+        country_name?: string;
+      };
+      if (
+        typeof data.latitude === 'number' &&
+        typeof data.longitude === 'number' &&
+        Number.isFinite(data.latitude) &&
+        Number.isFinite(data.longitude) &&
+        data.latitude >= -90 &&
+        data.latitude <= 90 &&
+        data.longitude >= -180 &&
+        data.longitude <= 180
+      ) {
+        res.json({
+          lat: data.latitude,
+          lng: data.longitude,
+          accuracy: 5000,
+          label: [data.city, data.country_name].filter(Boolean).join(', '),
+          source: 'ip',
+        });
+        return;
+      }
+    }
+  } catch {
+    // Fall through to unavailable response
+  }
+
+  res.status(503).json({
+    error: 'APPROX_LOCATE_FAILED',
+    message: 'Approximate network location lookup failed.',
+  });
 });
 
 app.get('/api/geocode/reverse', async (req, res) => {

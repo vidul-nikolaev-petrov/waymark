@@ -1,7 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { LatLng } from '../types/location';
 
-export type GeoStatus = 'idle' | 'locating' | 'ready' | 'manual' | 'denied' | 'unavailable';
+export type GeoStatus =
+  | 'idle'
+  | 'locating'
+  | 'ready'
+  | 'approximate'
+  | 'manual'
+  | 'denied'
+  | 'unavailable';
 
 export interface GeolocationState {
   position: LatLng | null;
@@ -9,9 +16,51 @@ export interface GeolocationState {
   heading: number | null;
   status: GeoStatus;
   error: string | null;
+  approxLabel: string | null;
   isLocating: boolean;
   isWatching: boolean;
   lastUpdatedAt: number | null;
+}
+
+export interface RefreshPositionResult {
+  lat: number;
+  lng: number;
+  accuracy: number;
+  isApproximate?: boolean;
+}
+
+async function fetchApproximateNetworkLocation(): Promise<{
+  lat: number;
+  lng: number;
+  accuracy: number;
+  label: string | null;
+} | null> {
+  try {
+    const res = await fetch('/api/locate/approx');
+    if (!res.ok) return null;
+    const data = (await res.json()) as {
+      lat?: number;
+      lng?: number;
+      accuracy?: number;
+      label?: string;
+    };
+    if (
+      typeof data.lat === 'number' &&
+      typeof data.lng === 'number' &&
+      Number.isFinite(data.lat) &&
+      Number.isFinite(data.lng)
+    ) {
+      return {
+        lat: data.lat,
+        lng: data.lng,
+        accuracy: typeof data.accuracy === 'number' ? data.accuracy : 5000,
+        label: data.label || null,
+      };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 export function useGeolocation() {
@@ -21,12 +70,14 @@ export function useGeolocation() {
     heading: null,
     status: 'idle',
     error: null,
+    approxLabel: null,
     isLocating: false,
     isWatching: false,
     lastUpdatedAt: null,
   });
 
   const watchIdRef = useRef<number | null>(null);
+  const inFlightRefreshRef = useRef<Promise<RefreshPositionResult | null> | null>(null);
 
   const handleSuccess = useCallback((pos: GeolocationPosition, watching: boolean) => {
     setState((prev) => ({
@@ -36,9 +87,13 @@ export function useGeolocation() {
         lng: pos.coords.longitude,
       },
       accuracy: Math.round(pos.coords.accuracy || 0),
-      heading: typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading) ? pos.coords.heading : prev.heading,
+      heading:
+        typeof pos.coords.heading === 'number' && !Number.isNaN(pos.coords.heading)
+          ? pos.coords.heading
+          : prev.heading,
       status: 'ready',
       error: null,
+      approxLabel: null,
       isLocating: false,
       isWatching: watching,
       lastUpdatedAt: pos.timestamp || Date.now(),
@@ -47,68 +102,125 @@ export function useGeolocation() {
 
   const handleError = useCallback((err: GeolocationPositionError) => {
     const denied = err.code === err.PERMISSION_DENIED;
+    const timedOut = err.code === err.TIMEOUT;
     setState((prev) => ({
       ...prev,
       status: prev.position ? prev.status : denied ? 'denied' : 'unavailable',
       error: denied
         ? 'Location access was declined in your browser. Allow location permission or use Drop Pin on the map.'
-        : 'Unable to acquire GPS fix from this device. You can retry or use Drop Pin on the map.',
+        : timedOut
+          ? 'Location request timed out on this device. Retry, check OS location settings, or use Drop Pin.'
+          : 'Browser could not obtain a device location. Check OS/browser location settings or use Drop Pin on the map.',
       isLocating: false,
       isWatching: false,
     }));
   }, []);
 
-  const refreshPosition = useCallback((): Promise<{ lat: number; lng: number; accuracy: number } | null> => {
-    if (typeof navigator === 'undefined' || !navigator.geolocation) {
-      setState((prev) => ({
-        ...prev,
-        status: 'unavailable',
-        isLocating: false,
-        error: 'Geolocation is not supported in this browser.',
-      }));
-      return Promise.resolve(null);
+  const refreshPosition = useCallback((): Promise<RefreshPositionResult | null> => {
+    if (inFlightRefreshRef.current) {
+      return inFlightRefreshRef.current;
     }
 
-    setState((prev) => ({
-      ...prev,
-      status: prev.position ? prev.status : 'locating',
-      isLocating: true,
-      error: null,
-    }));
+    const run = async (): Promise<RefreshPositionResult | null> => {
+      if (typeof navigator === 'undefined' || !navigator.geolocation) {
+        const approx = await fetchApproximateNetworkLocation();
+        if (approx) {
+          setState((prev) => ({
+            ...prev,
+            position: { lat: approx.lat, lng: approx.lng },
+            accuracy: approx.accuracy,
+            status: 'approximate',
+            error: null,
+            approxLabel: approx.label,
+            isLocating: false,
+            lastUpdatedAt: Date.now(),
+          }));
+          return { ...approx, isApproximate: true };
+        }
+        setState((prev) => ({
+          ...prev,
+          status: 'unavailable',
+          isLocating: false,
+          error: 'Geolocation is not supported in this browser.',
+        }));
+        return null;
+      }
 
-    const requestFix = (options: PositionOptions) =>
-      new Promise<GeolocationPosition>((resolve, reject) => {
-        navigator.geolocation.getCurrentPosition(resolve, reject, options);
-      });
+      setState((prev) => ({
+        ...prev,
+        status: prev.position ? prev.status : 'locating',
+        isLocating: true,
+        error: null,
+      }));
 
-    return requestFix({
-      enableHighAccuracy: true,
-      timeout: 8000,
-      maximumAge: 5000,
-    })
-      .catch((err: GeolocationPositionError) => {
-        // Desktop browsers often fail high-accuracy GPS; retry with network/OS location
-        if (err && err.code !== err.PERMISSION_DENIED) {
-          return requestFix({
+      const requestFix = (options: PositionOptions) =>
+        new Promise<GeolocationPosition>((resolve, reject) => {
+          navigator.geolocation.getCurrentPosition(resolve, reject, options);
+        });
+
+      try {
+        let pos: GeolocationPosition;
+        try {
+          pos = await requestFix({
+            enableHighAccuracy: true,
+            timeout: 6000,
+            maximumAge: 5000,
+          });
+        } catch (err) {
+          const geoErr = err as GeolocationPositionError;
+          if (geoErr && geoErr.code === geoErr.PERMISSION_DENIED) {
+            throw geoErr;
+          }
+          // Desktop browsers often fail high-accuracy GPS; retry with OS/network cached fix
+          pos = await requestFix({
             enableHighAccuracy: false,
-            timeout: 10000,
-            maximumAge: 60000,
+            timeout: 8000,
+            maximumAge: 300000,
           });
         }
-        throw err;
-      })
-      .then((pos) => {
+
         handleSuccess(pos, watchIdRef.current !== null);
         return {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           accuracy: Math.round(pos.coords.accuracy || 0),
+          isApproximate: false,
         };
-      })
-      .catch((err: GeolocationPositionError) => {
-        handleError(err);
+      } catch (err) {
+        const geoErr = err as GeolocationPositionError;
+        if (!geoErr || geoErr.code !== geoErr.PERMISSION_DENIED) {
+          const approx = await fetchApproximateNetworkLocation();
+          if (approx) {
+            setState((prev) => ({
+              ...prev,
+              position: { lat: approx.lat, lng: approx.lng },
+              accuracy: approx.accuracy,
+              status: 'approximate',
+              error: null,
+              approxLabel: approx.label,
+              isLocating: false,
+              lastUpdatedAt: Date.now(),
+            }));
+            return {
+              lat: approx.lat,
+              lng: approx.lng,
+              accuracy: approx.accuracy,
+              isApproximate: true,
+            };
+          }
+        }
+        handleError(geoErr);
         return null;
-      });
+      }
+    };
+
+    const promise = run().finally(() => {
+      if (inFlightRefreshRef.current === promise) {
+        inFlightRefreshRef.current = null;
+      }
+    });
+    inFlightRefreshRef.current = promise;
+    return promise;
   }, [handleError, handleSuccess]);
 
   const startWatching = useCallback(() => {
@@ -147,6 +259,7 @@ export function useGeolocation() {
       heading: null,
       status: 'manual',
       error: null,
+      approxLabel: null,
       isLocating: false,
       isWatching: false,
       lastUpdatedAt: Date.now(),

@@ -75,6 +75,7 @@ function AppContent() {
     accuracy,
     status: geoStatus,
     error: geoError,
+    approxLabel,
     isLocating,
     isWatching,
     refreshPosition,
@@ -91,7 +92,7 @@ function AppContent() {
 
   const [selectedLocationId, setSelectedLocationId] = useState<string | null>(null);
   const [editingLocation, setEditingLocation] = useState<SavedLocation | null>(null);
-  const [focusTarget, setFocusTarget] = useState<LatLng | null>(null);
+  const [focusTarget, setFocusTarget] = useState<(LatLng & { zoom?: number }) | null>(null);
 
   const [navigationTargetId, setNavigationTargetId] = useState<string | null>(null);
   const [navExpandTrigger, setNavExpandTrigger] = useState(0);
@@ -139,12 +140,17 @@ function AppContent() {
     }
     if (currentPosition && !focusTarget && !navigationTargetId && !selectedLocationId) {
       hasAutoCenteredOnStartRef.current = true;
-      setFocusTarget({ lat: currentPosition.lat, lng: currentPosition.lng });
+      setFocusTarget({
+        lat: currentPosition.lat,
+        lng: currentPosition.lng,
+        zoom: geoStatus === 'approximate' ? 13 : 16,
+      });
     }
   }, [
     locationsLoading,
     locations.length,
     currentPosition,
+    geoStatus,
     focusTarget,
     navigationTargetId,
     selectedLocationId,
@@ -256,13 +262,21 @@ function AppContent() {
 
   const handleLocateClick = useCallback(async () => {
     if (currentPosition) {
-      setFocusTarget({ lat: currentPosition.lat, lng: currentPosition.lng });
+      setFocusTarget({
+        lat: currentPosition.lat,
+        lng: currentPosition.lng,
+        zoom: geoStatus === 'approximate' ? 13 : 16,
+      });
     }
     const fresh = await refreshPosition();
     if (fresh) {
-      setFocusTarget({ lat: fresh.lat, lng: fresh.lng });
+      setFocusTarget({
+        lat: fresh.lat,
+        lng: fresh.lng,
+        zoom: fresh.isApproximate ? 13 : 16,
+      });
     }
-  }, [currentPosition, refreshPosition]);
+  }, [currentPosition, geoStatus, refreshPosition]);
 
   const handleToggleLiveTracking = useCallback(() => {
     if (isWatching) {
@@ -538,17 +552,30 @@ function AppContent() {
                       ? 'Acquiring GPS fix...'
                       : geoStatus === 'manual'
                         ? 'Manual origin set'
-                        : geoStatus === 'ready'
-                          ? 'Current GPS position'
-                          : 'GPS position unavailable'}
+                        : geoStatus === 'approximate'
+                          ? approxLabel
+                            ? `Approximate location (${approxLabel})`
+                            : 'Approximate network location'
+                          : geoStatus === 'ready'
+                            ? 'Current GPS position'
+                            : 'GPS position unavailable'}
                   </p>
                   <p className="text-xs font-mono tabular-nums text-slate-500 truncate">
                     {currentPosition
                       ? `${formatCoordinates(currentPosition.lat, currentPosition.lng)}${
-                          accuracy > 0 ? ` · ±${accuracy} m` : ''
+                          accuracy > 0
+                            ? accuracy >= 1000
+                              ? ` · ±${(accuracy / 1000).toFixed(1)} km`
+                              : ` · ±${accuracy} m`
+                            : ''
                         }`
                       : 'Enable location or drop a pin on the map'}
                   </p>
+                  {geoStatus === 'approximate' && !isLocating && (
+                    <p className="text-[11px] text-slate-500">
+                      Device GPS unavailable · Use Drop Pin for an exact spot
+                    </p>
+                  )}
                 </div>
                 <div className="flex items-center gap-1.5 shrink-0">
                   <button

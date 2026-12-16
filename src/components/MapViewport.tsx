@@ -67,7 +67,7 @@ interface MapControlsOverlayProps {
   isNavigatingActive: boolean;
   onToggleDropPinMode: () => void;
   onRecenterGps: () => void;
-  focusTarget: LatLng | null;
+  focusTarget: (LatLng & { zoom?: number }) | null;
 }
 
 function MapControlsOverlay({
@@ -89,7 +89,11 @@ function MapControlsOverlay({
 
   useEffect(() => {
     if (!map || !focusTarget) return;
-    map.panTo(focusTarget);
+    map.panTo({ lat: focusTarget.lat, lng: focusTarget.lng });
+    if (typeof focusTarget.zoom === 'number') {
+      map.setZoom(focusTarget.zoom);
+      return;
+    }
     const currentZoom = map.getZoom() ?? 14;
     if (currentZoom < 15) {
       map.setZoom(16);
@@ -100,7 +104,6 @@ function MapControlsOverlay({
     onRecenterGps();
     if (map && currentPosition) {
       map.panTo(currentPosition);
-      map.setZoom(16);
     }
   }, [currentPosition, map, onRecenterGps]);
 
@@ -197,7 +200,7 @@ interface MapViewportProps {
   isWatching?: boolean;
   routeRetryToken: number;
   dropPinMode: boolean;
-  focusTarget: LatLng | null;
+  focusTarget: (LatLng & { zoom?: number }) | null;
   onToggleDropPinMode: () => void;
   onMapClickCoordinate: (coords: LatLng) => void;
   onStartNavigate: (loc: SavedLocation) => void;
