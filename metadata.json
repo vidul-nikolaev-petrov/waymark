@@ -1,0 +1,6 @@
+{
+  "name": "Waymark",
+  "description": "Remember your current location, organize your location history with custom tags and notes, and navigate back anytime.",
+  "requestFramePermissions": ["geolocation"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

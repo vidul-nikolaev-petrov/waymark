@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="theme-color" content="#0F766E" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+    <meta name="apple-mobile-web-app-title" content="Waymark" />
+    <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <title>Waymark — Location Memory & Return Navigator</title>
+    <meta name="author" content="Vidul Nikolaev Petrov" />
+    <meta
+      name="description"
+      content="Remember your current location, organize your location history with custom tags and notes, and navigate back anytime."
+    />
+    <meta property="og:title" content="Waymark — Location Memory & Return Navigator" />
+    <meta
+      property="og:description"
+      content="Remember your current location, organize your location history with custom tags and notes, and navigate back anytime."
+    />
+    <meta property="og:type" content="website" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:opsz,wght@12..96,500;12..96,600;12..96,700&family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;0,9..40,700;1,9..40,400&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      .waymark-splash {
+        min-height: 100%;
+        width: 100%;
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        gap: 14px;
+        background: #f8fafc;
+        color: #0f172a;
+        font-family: "DM Sans", ui-sans-serif, system-ui, sans-serif;
+      }
+      .waymark-splash-title {
+        font-family: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+        font-size: 20px;
+        font-weight: 700;
+        letter-spacing: -0.02em;
+      }
+      .waymark-splash-sub {
+        font-size: 12px;
+        color: #64748b;
+      }
+    </style>
+  </head>
+  <body class="bg-slate-50 text-slate-900 antialiased selection:bg-teal-600/15 selection:text-teal-900">
+    <div id="root">
+      <div class="waymark-splash" role="status" aria-label="Loading Waymark">
+        <svg xmlns="http://www.w3.org/2000/svg" width="84" height="84" viewBox="0 0 100 100" fill="none" aria-hidden="true">
+          <circle cx="50" cy="50" r="45" stroke="#F97316" stroke-width="6" />
+          <path
+            fill="#096560"
+            fill-rule="evenodd"
+            d="M50 17C37.85 17 28 26.85 28 39C28 53.5 41.5 69.5 50 82C58.5 69.5 72 53.5 72 39C72 26.85 62.15 17 50 17ZM50 24.5C42 24.5 35.5 31 35.5 39C35.5 48.5 44 60 50 69C56 60 64.5 48.5 64.5 39C64.5 31 58 24.5 50 24.5Z"
+          />
+          <path d="M59.5 31.5L46.8 37.8L40.5 50.5Z" stroke="#096560" stroke-width="2.2" stroke-linejoin="round" />
+          <path d="M59.5 31.5L53.2 44.2L40.5 50.5Z" fill="#096560" stroke="#096560" stroke-width="2.2" stroke-linejoin="round" />
+        </svg>
+        <div class="waymark-splash-title">Waymark</div>
+        <div class="waymark-splash-sub">Loading map and saved spots...</div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

@@ -1,0 +1,132 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny all reads and writes by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidTagList(tags) {
+      return tags is list
+        && tags.size() <= 10
+        && (tags.size() == 0 || (tags[0] is string && tags[0].size() >= 1 && tags[0].size() <= 32))
+        && (tags.size() <= 1 || (tags[1] is string && tags[1].size() >= 1 && tags[1].size() <= 32))
+        && (tags.size() <= 2 || (tags[2] is string && tags[2].size() >= 1 && tags[2].size() <= 32))
+        && (tags.size() <= 3 || (tags[3] is string && tags[3].size() >= 1 && tags[3].size() <= 32))
+        && (tags.size() <= 4 || (tags[4] is string && tags[4].size() >= 1 && tags[4].size() <= 32))
+        && (tags.size() <= 5 || (tags[5] is string && tags[5].size() >= 1 && tags[5].size() <= 32))
+        && (tags.size() <= 6 || (tags[6] is string && tags[6].size() >= 1 && tags[6].size() <= 32))
+        && (tags.size() <= 7 || (tags[7] is string && tags[7].size() >= 1 && tags[7].size() <= 32))
+        && (tags.size() <= 8 || (tags[8] is string && tags[8].size() >= 1 && tags[8].size() <= 32))
+        && (tags.size() <= 9 || (tags[9] is string && tags[9].size() >= 1 && tags[9].size() <= 32));
+    }
+
+    function isValidSavedLocation(data) {
+      return data.keys().hasAll([
+          'ownerId',
+          'title',
+          'address',
+          'notes',
+          'tags',
+          'lat',
+          'lng',
+          'accuracy',
+          'isPinned',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId',
+          'title',
+          'address',
+          'notes',
+          'tags',
+          'lat',
+          'lng',
+          'accuracy',
+          'isPinned',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.ownerId is string
+        && data.ownerId.size() >= 1
+        && data.ownerId.size() <= 128
+        && data.ownerId.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.ownerId == request.auth.uid
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 120
+        && data.address is string
+        && data.address.size() <= 300
+        && data.notes is string
+        && data.notes.size() <= 2000
+        && isValidTagList(data.tags)
+        && data.lat is number
+        && data.lat >= -90
+        && data.lat <= 90
+        && data.lng is number
+        && data.lng >= -180
+        && data.lng <= 180
+        && data.accuracy is number
+        && data.accuracy >= 0
+        && data.accuracy <= 1000000
+        && data.isPinned is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    match /locations/{locationId} {
+      allow get: if isSignedIn()
+        && isValidId(locationId)
+        && existing().ownerId == request.auth.uid;
+
+      allow list: if isSignedIn()
+        && existing().ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(locationId)
+        && isValidSavedLocation(incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(locationId)
+        && existing().ownerId == request.auth.uid
+        && isValidSavedLocation(incoming())
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly(['title', 'address', 'notes', 'tags', 'isPinned', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['isPinned', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['tags', 'updatedAt']) ||
+          incoming().diff(existing()).affectedKeys().hasOnly(['notes', 'updatedAt'])
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(locationId)
+        && existing().ownerId == request.auth.uid;
+    }
+  }
+}

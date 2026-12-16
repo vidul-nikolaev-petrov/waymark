@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "SavedLocation": {
+      "title": "SavedLocation",
+      "description": "A remembered geographic location with coordinates, address, custom tags, and user notes.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the user who owns this location.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "title": {
+          "type": "string",
+          "description": "Short user-defined or reverse-geocoded label for the spot.",
+          "minLength": 1,
+          "maxLength": 120
+        },
+        "address": {
+          "type": "string",
+          "description": "Human-readable street address or locality.",
+          "maxLength": 300
+        },
+        "notes": {
+          "type": "string",
+          "description": "User notes about this location (e.g., parking level, trail details).",
+          "maxLength": 2000
+        },
+        "tags": {
+          "type": "array",
+          "description": "Custom tags for organizing location history (max 10 tags, each <= 32 chars)."
+        },
+        "lat": {
+          "type": "number",
+          "description": "Latitude in decimal degrees (-90 to 90)."
+        },
+        "lng": {
+          "type": "number",
+          "description": "Longitude in decimal degrees (-180 to 180)."
+        },
+        "accuracy": {
+          "type": "number",
+          "description": "GPS accuracy radius in meters when captured."
+        },
+        "isPinned": {
+          "type": "boolean",
+          "description": "Whether this location is pinned as an active remembered spot."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the location was saved."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the location was last modified."
+        }
+      },
+      "required": [
+        "ownerId",
+        "title",
+        "address",
+        "notes",
+        "tags",
+        "lat",
+        "lng",
+        "accuracy",
+        "isPinned",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/locations/{locationId}": {
+      "schema": {
+        "$ref": "#/entities/SavedLocation"
+      },
+      "description": "Personal history of remembered locations owned by individual authenticated users."
+    }
+  }
+}
