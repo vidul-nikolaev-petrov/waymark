@@ -340,7 +340,7 @@ export function MapViewport({
       </div>
 
       {/* Horizontal zoom -/+ stepper centered near bottom */}
-      <div className="absolute bottom-10 left-1/2 -translate-x-1/2 z-[400] flex flex-row bg-white/95 border border-slate-200 rounded-xl shadow-sm overflow-hidden">
+      <div className="absolute bottom-10 left-1/2 -translate-x-1/2 z-[1000] flex flex-row bg-white/95 border border-slate-200 rounded-xl shadow-sm overflow-hidden">
         <button
           type="button"
           onClick={() => mapInstance?.zoomOut()}
@@ -364,7 +364,7 @@ export function MapViewport({
       {/* Drop pin helper hint */}
       {dropPinMode && (
         <div
-          className={`absolute left-3 z-[400] bg-slate-900/90 text-white text-xs px-3.5 py-2 rounded-xl shadow-sm flex items-center gap-2 popup-float-in ${
+          className={`absolute left-3 z-[1000] bg-slate-900/90 text-white text-xs px-3.5 py-2 rounded-xl shadow-sm flex items-center gap-2 popup-float-in ${
             navigationTarget
               ? 'bottom-24 right-3 sm:right-auto lg:top-3 lg:bottom-auto'
               : 'top-3 right-20 sm:right-auto'
