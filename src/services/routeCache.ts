@@ -5,7 +5,7 @@ import {
   type TravelModeOption,
 } from '../types/location';
 
-const ROUTE_CACHE_STORAGE_KEY = 'waymark_route_cache_v1';
+const ROUTE_CACHE_STORAGE_KEY = 'waymark_route_cache_v2';
 const ROUTE_CACHE_TTL_MS = 15 * 60 * 1000;
 const ROUTE_CACHE_MAX_ENTRIES = 25;
 const ORIGIN_REUSE_METERS = 30;

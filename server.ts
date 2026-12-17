@@ -370,6 +370,92 @@ function formatOsrmInstruction(step: OsrmStep): string {
   }
 }
 
+interface ValhallaManeuver {
+  instruction?: string;
+  length?: number;
+  time?: number;
+}
+
+interface ValhallaLeg {
+  shape?: string;
+  maneuvers?: ValhallaManeuver[];
+  summary?: {
+    length?: number;
+    time?: number;
+    min_lat?: number;
+    min_lon?: number;
+    max_lat?: number;
+    max_lon?: number;
+  };
+}
+
+interface ValhallaResponse {
+  trip?: {
+    legs?: ValhallaLeg[];
+    summary?: {
+      length?: number;
+      time?: number;
+      min_lat?: number;
+      min_lon?: number;
+      max_lat?: number;
+      max_lon?: number;
+    };
+  };
+}
+
+function decodePolyline6(encoded: string): Array<{ lat: number; lng: number }> {
+  const coords: Array<{ lat: number; lng: number }> = [];
+  let index = 0;
+  let lat = 0;
+  let lng = 0;
+
+  while (index < encoded.length) {
+    let shift = 0;
+    let result = 0;
+    let byte: number;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && index < encoded.length);
+    const dLat = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lat += dLat;
+
+    shift = 0;
+    result = 0;
+    do {
+      byte = encoded.charCodeAt(index++) - 63;
+      result |= (byte & 0x1f) << shift;
+      shift += 5;
+    } while (byte >= 0x20 && index < encoded.length);
+    const dLng = (result & 1) !== 0 ? ~(result >> 1) : result >> 1;
+    lng += dLng;
+
+    coords.push({ lat: lat / 1e6, lng: lng / 1e6 });
+  }
+
+  return coords;
+}
+
+function computeBoundsFromPath(path: Array<{ lat: number; lng: number }>) {
+  let south = Infinity;
+  let north = -Infinity;
+  let west = Infinity;
+  let east = -Infinity;
+  for (const pt of path) {
+    if (pt.lat < south) south = pt.lat;
+    if (pt.lat > north) north = pt.lat;
+    if (pt.lng < west) west = pt.lng;
+    if (pt.lng > east) east = pt.lng;
+  }
+  return Number.isFinite(south) &&
+    Number.isFinite(north) &&
+    Number.isFinite(west) &&
+    Number.isFinite(east)
+    ? { south, west, north, east }
+    : null;
+}
+
 app.get('/api/route', async (req, res) => {
   const originLat = Number(req.query.originLat);
   const originLng = Number(req.query.originLng);
@@ -397,6 +483,123 @@ app.get('/api/route', async (req, res) => {
     return;
   }
 
+  // 1. Primary: Valhalla with true shortest-distance costing
+  const valhallaAttempts: Array<{ costing: string; useShortestOption: boolean }> =
+    travelMode === 'WALKING'
+      ? [{ costing: 'pedestrian', useShortestOption: true }]
+      : travelMode === 'BICYCLING'
+        ? [{ costing: 'bicycle', useShortestOption: true }]
+        : travelMode === 'TRANSIT'
+          ? [
+              { costing: 'multimodal', useShortestOption: false },
+              { costing: 'auto', useShortestOption: true },
+            ]
+          : [{ costing: 'auto', useShortestOption: true }];
+
+  for (const attempt of valhallaAttempts) {
+    try {
+      const body: Record<string, unknown> = {
+        locations: [
+          { lat: originLat, lon: originLng },
+          { lat: destLat, lon: destLng },
+        ],
+        costing: attempt.costing,
+        units: 'kilometers',
+        language: 'en-US',
+      };
+      if (attempt.useShortestOption) {
+        body.costing_options = {
+          [attempt.costing]: { shortest: true },
+        };
+      }
+
+      const upstream = await fetch('https://valhalla1.openstreetmap.de/route', {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'User-Agent': 'Waymark/1.0 (https://github.com/waymark-app)',
+          Accept: 'application/json',
+        },
+        body: JSON.stringify(body),
+        signal: AbortSignal.timeout(7000),
+      });
+
+      if (upstream.status === 429) {
+        res.status(429).json({ error: 'RATE_LIMITED', message: 'Routing service is temporarily busy.' });
+        return;
+      }
+
+      if (!upstream.ok) {
+        continue;
+      }
+
+      const data = (await upstream.json()) as ValhallaResponse;
+      const legs = data.trip?.legs;
+      if (!Array.isArray(legs) || legs.length === 0) {
+        continue;
+      }
+
+      const combinedPath: Array<{ lat: number; lng: number }> = [];
+      const steps: Array<{ instruction: string; distanceText: string; durationText: string }> = [];
+
+      for (const leg of legs) {
+        if (leg.shape) {
+          const decoded = decodePolyline6(leg.shape);
+          for (const pt of decoded) {
+            combinedPath.push(pt);
+          }
+        }
+        for (const maneuver of leg.maneuvers ?? []) {
+          const instruction = maneuver.instruction?.trim();
+          if (!instruction) continue;
+          const meters = typeof maneuver.length === 'number' ? maneuver.length * 1000 : undefined;
+          steps.push({
+            instruction,
+            distanceText: formatOsrmStepDistance(meters),
+            durationText: formatOsrmStepDuration(maneuver.time),
+          });
+        }
+      }
+
+      if (combinedPath.length === 0) {
+        continue;
+      }
+
+      const summary = data.trip?.summary;
+      const distanceMeters = Math.round((summary?.length ?? 0) * 1000);
+      const durationSeconds = summary?.time ?? 0;
+
+      const viewport =
+        summary &&
+        typeof summary.min_lat === 'number' &&
+        typeof summary.min_lon === 'number' &&
+        typeof summary.max_lat === 'number' &&
+        typeof summary.max_lon === 'number'
+          ? {
+              south: summary.min_lat,
+              west: summary.min_lon,
+              north: summary.max_lat,
+              east: summary.max_lon,
+            }
+          : computeBoundsFromPath(combinedPath);
+
+      res.json({
+        paths: [combinedPath],
+        viewport,
+        summary: {
+          distanceMeters,
+          durationMillis: Math.round(durationSeconds * 1000),
+          travelMode,
+          steps,
+        },
+      });
+      return;
+    } catch {
+      // Fall through to next attempt or OSRM fallback
+    }
+  }
+
+  // 2. Fallback: OSRM requesting alternatives and picking the shortest distance
   const profileMap: Record<string, { baseUrl: string; profile: string }> = {
     WALKING: { baseUrl: 'https://routing.openstreetmap.de/routed-foot/route/v1', profile: 'foot' },
     BICYCLING: { baseUrl: 'https://routing.openstreetmap.de/routed-bike/route/v1', profile: 'bike' },
@@ -406,7 +609,7 @@ app.get('/api/route', async (req, res) => {
 
   const selected = profileMap[travelMode];
   const coordSegment = `${originLng},${originLat};${destLng},${destLat}`;
-  const query = 'overview=full&geometries=geojson&steps=true';
+  const query = 'overview=full&geometries=geojson&steps=true&alternatives=3';
 
   const candidates: Array<{ url: string; fallbackFromDriving: boolean }> = [
     { url: `${selected.baseUrl}/${selected.profile}/${coordSegment}?${query}`, fallbackFromDriving: false },
@@ -436,24 +639,23 @@ app.get('/api/route', async (req, res) => {
       }
 
       const data = (await upstream.json()) as OsrmResponse;
-      const route = data.routes?.[0];
-      const rawCoords = route?.geometry?.coordinates;
+      const validRoutes = (data.routes ?? []).filter(
+        (r) => Array.isArray(r.geometry?.coordinates) && r.geometry.coordinates.length > 0
+      );
 
-      if (data.code !== 'Ok' || !route || !Array.isArray(rawCoords) || rawCoords.length === 0) {
+      if (data.code !== 'Ok' || validRoutes.length === 0) {
         continue;
       }
 
+      const route = validRoutes.reduce((shortest, current) => {
+        const curDist = typeof current.distance === 'number' ? current.distance : Infinity;
+        const bestDist = typeof shortest.distance === 'number' ? shortest.distance : Infinity;
+        return curDist < bestDist ? current : shortest;
+      });
+
+      const rawCoords = route.geometry!.coordinates!;
       const path = rawCoords.map(([lng, lat]) => ({ lat, lng }));
-      let south = Infinity;
-      let north = -Infinity;
-      let west = Infinity;
-      let east = -Infinity;
-      for (const pt of path) {
-        if (pt.lat < south) south = pt.lat;
-        if (pt.lat > north) north = pt.lat;
-        if (pt.lng < west) west = pt.lng;
-        if (pt.lng > east) east = pt.lng;
-      }
+      const viewport = computeBoundsFromPath(path);
 
       const distanceMeters = Math.round(route.distance ?? 0);
       let durationSeconds = route.duration ?? 0;
@@ -473,10 +675,7 @@ app.get('/api/route', async (req, res) => {
 
       res.json({
         paths: [path],
-        viewport:
-          Number.isFinite(south) && Number.isFinite(north) && Number.isFinite(west) && Number.isFinite(east)
-            ? { south, west, north, east }
-            : null,
+        viewport,
         summary: {
           distanceMeters,
           durationMillis: Math.round(durationSeconds * 1000),
