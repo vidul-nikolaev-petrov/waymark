@@ -178,7 +178,15 @@ export function useLocations() {
       await signInWithPopup(auth, googleProvider);
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to sign in with Google.';
-      if (!msg.includes('popup-closed-by-user')) {
+      if (msg.includes('popup-closed-by-user')) {
+        return;
+      }
+      if (msg.includes('auth/unauthorized-domain')) {
+        const host = typeof window !== 'undefined' ? window.location.hostname : 'this domain';
+        setAuthError(
+          `Sign-in is blocked because "${host}" is not listed in Firebase Authentication → Settings → Authorized domains.`
+        );
+      } else {
         setAuthError(msg);
       }
     } finally {
