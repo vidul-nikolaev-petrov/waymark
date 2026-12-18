@@ -160,26 +160,47 @@ export function useGeolocation() {
 
       try {
         let pos: GeolocationPosition;
+        let usedHighAccuracy = false;
         try {
+          // Fast coarse/cached fix first so initial load shows current location right away
           pos = await requestFix({
-            enableHighAccuracy: true,
-            timeout: 6000,
-            maximumAge: 5000,
+            enableHighAccuracy: false,
+            timeout: 3500,
+            maximumAge: 60000,
           });
         } catch (err) {
           const geoErr = err as GeolocationPositionError;
           if (geoErr && geoErr.code === geoErr.PERMISSION_DENIED) {
             throw geoErr;
           }
-          // Desktop browsers often fail high-accuracy GPS; retry with OS/network cached fix
+          // Fall back to direct high-accuracy GPS if coarse location failed
+          usedHighAccuracy = true;
           pos = await requestFix({
-            enableHighAccuracy: false,
-            timeout: 8000,
-            maximumAge: 300000,
+            enableHighAccuracy: true,
+            timeout: 5500,
+            maximumAge: 10000,
           });
         }
 
         handleSuccess(pos, watchIdRef.current !== null);
+
+        // Background refinement to high-accuracy GPS if initial fix was coarse
+        if (!usedHighAccuracy && (pos.coords.accuracy || 0) > 40) {
+          void requestFix({
+            enableHighAccuracy: true,
+            timeout: 6000,
+            maximumAge: 5000,
+          })
+            .then((refined) => {
+              if ((refined.coords.accuracy || Infinity) <= (pos.coords.accuracy || Infinity)) {
+                handleSuccess(refined, watchIdRef.current !== null);
+              }
+            })
+            .catch(() => {
+              // Keep the coarse fix if high-accuracy GPS isn't available
+            });
+        }
+
         return {
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,

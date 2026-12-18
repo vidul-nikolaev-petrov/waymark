@@ -123,25 +123,42 @@ function AppContent() {
 
   useWakeLock(Boolean(navigationTarget));
 
-  const hasAutoCenteredOnStartRef = useRef(false);
+  const hasCenteredOnStartPositionRef = useRef(false);
+  const hasCenteredOnHistoryFallbackRef = useRef(false);
 
   useEffect(() => {
-    if (hasAutoCenteredOnStartRef.current || locationsLoading) return;
-    if (locations.length > 0) {
-      hasAutoCenteredOnStartRef.current = true;
+    if (navigationTargetId || selectedLocationId) {
+      hasCenteredOnStartPositionRef.current = true;
       return;
     }
-    if (currentPosition && !focusTarget && !navigationTargetId && !selectedLocationId) {
-      hasAutoCenteredOnStartRef.current = true;
+
+    if (currentPosition && !hasCenteredOnStartPositionRef.current) {
+      hasCenteredOnStartPositionRef.current = true;
       setFocusTarget({
         lat: currentPosition.lat,
         lng: currentPosition.lng,
         zoom: geoStatus === 'approximate' ? 13 : 16,
       });
+      return;
+    }
+
+    if (
+      !locationsLoading &&
+      locations.length > 0 &&
+      !currentPosition &&
+      !hasCenteredOnHistoryFallbackRef.current &&
+      !focusTarget
+    ) {
+      hasCenteredOnHistoryFallbackRef.current = true;
+      setFocusTarget({
+        lat: locations[0].lat,
+        lng: locations[0].lng,
+        zoom: 14,
+      });
     }
   }, [
     locationsLoading,
-    locations.length,
+    locations,
     currentPosition,
     geoStatus,
     focusTarget,
@@ -228,12 +245,14 @@ function AppContent() {
   );
 
   const handleSelectLocation = useCallback((loc: SavedLocation) => {
+    hasCenteredOnStartPositionRef.current = true;
     setSelectedLocationId((prev) => (prev === loc.id ? null : loc.id));
     setFocusTarget({ lat: loc.lat, lng: loc.lng });
   }, []);
 
   const handleStartNavigate = useCallback(
     (loc: SavedLocation) => {
+      hasCenteredOnStartPositionRef.current = true;
       setNavigationTargetId(loc.id);
       setSelectedLocationId(loc.id);
       setFocusTarget({ lat: loc.lat, lng: loc.lng });

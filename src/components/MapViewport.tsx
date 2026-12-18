@@ -150,6 +150,8 @@ export function MapViewport({
 
     return () => {
       resizeObserver.disconnect();
+      currentMarkerRef.current = null;
+      savedMarkersRef.current = [];
       map.remove();
       mapRef.current = null;
       tileLayerRef.current = null;
@@ -197,6 +199,7 @@ export function MapViewport({
   useEffect(() => {
     const map = mapInstance;
     if (!map || !focusTarget) return;
+    map.invalidateSize({ animate: false });
     const currentZoom = map.getZoom();
     const targetZoom =
       typeof focusTarget.zoom === 'number'
