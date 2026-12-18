@@ -2,6 +2,7 @@
   <img src="src/assets/images/waymark_logo.svg" alt="Waymark logo" width="88" height="88" />
   <h1>Waymark</h1>
   <p><strong>Location Memory &amp; Return Navigator</strong></p>
+  <p><a href="https://my-way-mark.com/">https://my-way-mark.com/</a></p>
 </div>
 
 <p align="center">
